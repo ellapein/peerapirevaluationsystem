@@ -1,0 +1,564 @@
+rules_version = '2';
+
+// =====================================================================
+// PeerApirEval – Hardened Firestore Security Rules
+//
+// CORE PRIVACY INVARIANT
+//   A student can read an evaluation ONLY if they authored it (evaluatorId == uid).
+//   There is no rule allowing an evaluatee or other teammate to read it.
+//   Only the adviser who owns the team can read all evaluations for that team.
+// =====================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Global Safety Net ----------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Primitives ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailId(email) {
+      return email is string && email.size() >= 3 && email.size() <= 254;
+    }
+
+    function isValidTeamCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 20 && code.matches('^[A-Z0-9-]+$');
+    }
+
+    function hasAuthEmail() {
+      return isSignedIn() && request.auth.token.email is string;
+    }
+
+    function isVerifiedBootstrapAdmin() {
+      return hasAuthEmail()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() == 'rachelle-ann.goyal@sorsu.edu.ph';
+    }
+
+    function userDoc(uid) {
+      return get(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function hasProfile() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function me() {
+      return userDoc(request.auth.uid).data;
+    }
+
+    function isStudent() {
+      return hasProfile() && me().role == 'student';
+    }
+
+    function isAdviser() {
+      return hasProfile() && me().role == 'adviser';
+    }
+
+    function myTeam() {
+      return me().teamId;
+    }
+
+    function teamExists(code) {
+      return isValidTeamCode(code) && exists(/databases/$(database)/documents/teams/$(code));
+    }
+
+    function isAdviserOf(teamId) {
+      return isSignedIn()
+        && isValidTeamCode(teamId)
+        && teamExists(teamId)
+        && get(/databases/$(database)/documents/teams/$(teamId)).data.adviserId == request.auth.uid;
+    }
+
+    function studentProjectRoles() {
+      return [
+        'Project Leader / System Analyst',
+        'Technical Writer',
+        'Frontend Developer',
+        'Backend Developer',
+        'UI/UX Designer',
+        'Member'
+      ];
+    }
+
+    function validName(n) {
+      return n is string && n.size() >= 3 && n.size() <= 100;
+    }
+
+    function validEmail(e) {
+      return e is string && e.size() >= 3 && e.size() <= 254;
+    }
+
+    function validStudentId(s) {
+      return s is string && s.size() >= 8 && s.size() <= 16 && s.matches('^\\d{4}-\\d{3,5}$');
+    }
+
+    function validPhotoUrl(p) {
+      return p == null
+        || (p is string
+          && p.size() >= 10
+          && p.size() <= 65000
+          && (p.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+            || p.matches('^https://[^\\s]+$')));
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidUser(data) {
+      return data.keys().hasAll(['name', 'email', 'role', 'studentId', 'teamId', 'projectRole', 'createdAt'])
+        && data.keys().hasOnly(['name', 'email', 'role', 'studentId', 'teamId', 'projectRole', 'createdAt', 'photoUrl', 'deadlineRemindersEnabled'])
+        && (!('photoUrl' in data) || validPhotoUrl(data.photoUrl))
+        && (!('deadlineRemindersEnabled' in data) || data.deadlineRemindersEnabled is bool)
+        && validName(data.name)
+        && validEmail(data.email)
+        && (
+          (data.role == 'student'
+            && validStudentId(data.studentId)
+            && (data.teamId == null || isValidTeamCode(data.teamId))
+            && data.projectRole in studentProjectRoles())
+          ||
+          (data.role == 'adviser'
+            && data.studentId == null
+            && data.teamId == null
+            && data.projectRole == 'Capstone Adviser'
+            && !('deadlineRemindersEnabled' in data))
+        );
+    }
+
+    function isValidTeam(data, code) {
+      return data.keys().hasAll(['name', 'project', 'code', 'adviserId', 'createdAt'])
+        && data.keys().hasOnly(['name', 'project', 'code', 'adviserId', 'createdAt', 'midtermDeadline', 'finalDeadline'])
+        && data.name is string && data.name.size() >= 3 && data.name.size() <= 100
+        && data.project is string && data.project.size() >= 5 && data.project.size() <= 200
+        && data.code == code
+        && isValidTeamCode(data.code)
+        && isValidId(data.adviserId)
+        && (!('midtermDeadline' in data) || data.midtermDeadline == null || data.midtermDeadline is timestamp)
+        && (!('finalDeadline' in data) || data.finalDeadline == null || data.finalDeadline is timestamp);
+    }
+
+    function isValidRatings(r) {
+      return r is map
+        && r.keys().hasAll(['contribution', 'quality', 'communication', 'teamwork', 'reliability', 'initiative'])
+        && r.keys().hasOnly(['contribution', 'quality', 'communication', 'teamwork', 'reliability', 'initiative'])
+        && r.contribution is int && r.contribution >= 1 && r.contribution <= 5
+        && r.quality is int && r.quality >= 1 && r.quality <= 5
+        && r.communication is int && r.communication >= 1 && r.communication <= 5
+        && r.teamwork is int && r.teamwork >= 1 && r.teamwork <= 5
+        && r.reliability is int && r.reliability >= 1 && r.reliability <= 5
+        && r.initiative is int && r.initiative >= 1 && r.initiative <= 5;
+    }
+
+    function isValidComment(c) {
+      return c is string && c.size() >= 20 && c.size() <= 500;
+    }
+
+    function isValidEvaluation(data) {
+      return data.keys().hasAll([
+          'teamId', 'term', 'evaluatorId', 'evaluateeId',
+          'ratings', 'strengths', 'improvements', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'teamId', 'term', 'evaluatorId', 'evaluateeId',
+          'ratings', 'strengths', 'improvements', 'createdAt', 'updatedAt'
+        ])
+        && isValidTeamCode(data.teamId)
+        && data.term in ['Midterm', 'Final']
+        && isValidId(data.evaluatorId)
+        && isValidId(data.evaluateeId)
+        && isValidRatings(data.ratings)
+        && isValidComment(data.strengths)
+        && isValidComment(data.improvements);
+    }
+
+    function isValidAdviserInvite(data) {
+      return data.keys().hasAll(['email', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['email', 'addedBy', 'createdAt'])
+        && validEmail(data.email)
+        && isValidId(data.addedBy);
+    }
+
+    function validAuditActions() {
+      return [
+        'evaluation_submitted',
+        'evaluation_updated',
+        'evaluation_deleted',
+        'team_created',
+        'team_updated',
+        'team_deleted',
+        'member_joined',
+        'member_removed',
+        'profile_updated',
+        'adviser_invite_added',
+        'adviser_invite_removed',
+        'grade_config_saved'
+      ];
+    }
+
+    function isValidNumber(n) {
+      return n is int || n is float;
+    }
+
+    function isValidGradeConfig(data, configId) {
+      return data.keys().hasAll([
+          'teamId', 'term', 'adviserId', 'teamGrade',
+          'peerWeight', 'passingGrade', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'teamId', 'term', 'adviserId', 'teamGrade',
+          'peerWeight', 'passingGrade', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidTeamCode(data.teamId)
+        && data.term in ['Midterm', 'Final']
+        && configId == data.teamId + '_' + data.term
+        && isValidId(data.adviserId)
+        && isValidNumber(data.teamGrade) && data.teamGrade >= 0 && data.teamGrade <= 100
+        && data.peerWeight is int && data.peerWeight >= 0 && data.peerWeight <= 100
+        && isValidNumber(data.passingGrade) && data.passingGrade >= 0 && data.passingGrade <= 100
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 300));
+    }
+
+    function isValidSemesterGrade(data) {
+      return data.keys().hasAll([
+          'semester', 'courseCode', 'gradePercent', 'phGrade',
+          'orderIndex', 'recordedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'semester', 'courseCode', 'gradePercent', 'phGrade',
+          'orderIndex', 'recordedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.semester is string && data.semester.size() >= 3 && data.semester.size() <= 60
+        && data.courseCode is string && data.courseCode.size() >= 2 && data.courseCode.size() <= 24
+        && isValidNumber(data.gradePercent) && data.gradePercent >= 0 && data.gradePercent <= 100
+        && data.phGrade is string && data.phGrade.size() == 4 && data.phGrade.matches('^[1-5]\\.[0-9]{2}$')
+        && data.orderIndex is int && data.orderIndex >= 1 && data.orderIndex <= 100
+        && isValidId(data.recordedBy);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'action', 'category', 'actorId', 'actorName', 'actorRole',
+          'adviserId', 'teamId', 'term', 'targetId', 'targetLabel',
+          'details', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'action', 'category', 'actorId', 'actorName', 'actorRole',
+          'adviserId', 'teamId', 'term', 'targetId', 'targetLabel',
+          'details', 'createdAt'
+        ])
+        && data.action in validAuditActions()
+        && data.category in ['evaluation', 'team', 'member', 'account', 'grade']
+        && isValidId(data.actorId)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100
+        && data.actorRole in ['student', 'adviser']
+        && isValidId(data.adviserId)
+        && (data.teamId == null || isValidTeamCode(data.teamId))
+        && (data.term == null || data.term in ['Midterm', 'Final'])
+        && (data.targetId == null || (data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 254))
+        && (data.targetLabel == null || (data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 200))
+        && data.details is string && data.details.size() >= 3 && data.details.size() <= 300;
+    }
+
+    // ---------- users ----------
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (
+        request.auth.uid == uid
+        || isVerifiedBootstrapAdmin()
+        || (resource != null && (
+          (existing().teamId is string && hasProfile() && existing().teamId == myTeam())
+          || isAdviserOf(existing().teamId)
+        ))
+      );
+
+      allow list: if isSignedIn() && (
+        request.auth.uid == uid
+        || (existing().teamId is string && hasProfile() && existing().teamId == myTeam())
+        || isAdviserOf(existing().teamId)
+      );
+
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && hasAuthEmail()
+        && isValidUser(incoming())
+        && incoming().email.lower() == request.auth.token.email.lower()
+        && incoming().createdAt == request.time
+        && (
+          (incoming().role == 'student'
+            && incoming().projectRole == 'Member'
+            && incoming().teamId is string
+            && teamExists(incoming().teamId))
+          ||
+          (incoming().role == 'adviser'
+            && incoming().teamId == null
+            && (
+              exists(/databases/$(database)/documents/adviserInvites/$(request.auth.token.email.lower()))
+              || isVerifiedBootstrapAdmin()
+            ))
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && isValidUser(incoming())
+        && incoming().email == existing().email
+        && incoming().role == existing().role
+        && incoming().studentId == existing().studentId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action: student updates own name, projectRole, photoUrl, notification preference, or joins a team when unassigned
+          (request.auth.uid == uid
+            && existing().role == 'student'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'projectRole', 'teamId', 'photoUrl', 'deadlineRemindersEnabled'
+            ])
+            && incoming().projectRole in studentProjectRoles()
+            && (
+              incoming().teamId == existing().teamId
+              || (existing().teamId == null && incoming().teamId is string && teamExists(incoming().teamId))
+            ))
+          ||
+          // Action: adviser updates own display name or profile picture
+          (request.auth.uid == uid
+            && existing().role == 'adviser'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'photoUrl']))
+          ||
+          // Action: adviser removes student from their team
+          (existing().role == 'student'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['teamId'])
+            && incoming().teamId == null
+            && isAdviserOf(existing().teamId))
+        );
+
+      allow delete: if false;
+
+      match /gradeHistory/{entryId} {
+        allow get: if isSignedIn() && isValidId(uid) && isValidId(entryId) && (
+          request.auth.uid == uid
+          || isAdviserOf(userDoc(uid).data.teamId)
+        );
+
+        allow list: if isSignedIn() && isValidId(uid) && (
+          request.auth.uid == uid
+          || isAdviserOf(userDoc(uid).data.teamId)
+        );
+
+        allow create: if isStudent()
+          && isValidId(uid)
+          && isValidId(entryId)
+          && request.auth.uid == uid
+          && isValidSemesterGrade(incoming())
+          && incoming().recordedBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isStudent()
+          && isValidId(uid)
+          && isValidId(entryId)
+          && request.auth.uid == uid
+          && isValidSemesterGrade(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'semester', 'courseCode', 'gradePercent', 'phGrade', 'orderIndex', 'updatedAt'
+          ])
+          && incoming().recordedBy == existing().recordedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isStudent()
+          && isValidId(uid)
+          && isValidId(entryId)
+          && request.auth.uid == uid;
+      }
+    }
+
+    // ---------- teams ----------
+    match /teams/{code} {
+      // Signed-in users can look up a single team by its exact code to join.
+      allow get: if isSignedIn() && isValidTeamCode(code);
+      allow list: if isAdviser() && existing().adviserId == request.auth.uid;
+
+      allow create: if isAdviser()
+        && isValidTeamCode(code)
+        && isValidTeam(incoming(), code)
+        && incoming().adviserId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if isAdviser()
+        && isValidTeamCode(code)
+        && existing().adviserId == request.auth.uid
+        && isValidTeam(incoming(), code)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'project', 'midtermDeadline', 'finalDeadline'])
+        && incoming().adviserId == existing().adviserId
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt;
+
+      allow delete: if isAdviser()
+        && isValidTeamCode(code)
+        && existing().adviserId == request.auth.uid;
+    }
+
+    // ---------- evaluations ----------
+    match /evaluations/{id} {
+      // PRIVACY: only the author or the team's adviser; never the evaluatee or other teammates
+      allow get: if isSignedIn() && isValidId(id) && (
+        (resource == null && (
+          (id.split('_')[0] == request.auth.uid && id.matches('^.+_(Midterm|Final)$'))
+          || isAdviser()
+        ))
+        || (resource != null && (
+          existing().evaluatorId == request.auth.uid
+          || isAdviserOf(existing().teamId)
+        ))
+      );
+
+      allow list: if isSignedIn() && (
+        existing().evaluatorId == request.auth.uid
+        || isAdviserOf(existing().teamId)
+      );
+
+      allow create: if isStudent()
+        && isValidId(id)
+        && isValidEvaluation(incoming())
+        && incoming().evaluatorId == request.auth.uid
+        && incoming().evaluateeId != request.auth.uid
+        && id == request.auth.uid + '_' + incoming().evaluateeId + '_' + incoming().term
+        && incoming().teamId == myTeam()
+        && teamExists(incoming().teamId)
+        && userDoc(incoming().evaluateeId).data.teamId == myTeam()
+        && userDoc(incoming().evaluateeId).data.role == 'student'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isStudent()
+        && isValidId(id)
+        && existing().evaluatorId == request.auth.uid
+        && existing().teamId == myTeam()
+        && isValidEvaluation(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ratings', 'strengths', 'improvements', 'updatedAt'])
+        && incoming().teamId == existing().teamId
+        && incoming().term == existing().term
+        && incoming().evaluatorId == existing().evaluatorId
+        && incoming().evaluateeId == existing().evaluateeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isSignedIn() && isValidId(id) && (
+        (existing().evaluatorId == request.auth.uid && hasProfile() && existing().teamId == myTeam())
+        || isAdviserOf(existing().teamId)
+      );
+    }
+
+    // ---------- adviserInvites ----------
+    match /adviserInvites/{email} {
+      allow get, list: if isVerifiedBootstrapAdmin() || isAdviser();
+
+      allow create: if (isVerifiedBootstrapAdmin() || isAdviser())
+        && isValidEmailId(email)
+        && isValidAdviserInvite(incoming())
+        && incoming().email.lower() == email.lower()
+        && incoming().addedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if (isVerifiedBootstrapAdmin() || isAdviser()) && isValidEmailId(email);
+    }
+
+    // ---------- auditLogs (append-only accountability trail) ----------
+    match /auditLogs/{logId} {
+      allow get: if isAdviser() && isValidId(logId) && (resource == null || existing().adviserId == request.auth.uid);
+      allow list: if isSignedIn() && existing().adviserId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          (isStudent() && incoming().actorRole == 'student')
+          || (isAdviser() && incoming().actorRole == 'adviser')
+        )
+        && (
+          (incoming().teamId is string
+            && (
+              (teamExists(incoming().teamId)
+                && incoming().adviserId == get(/databases/$(database)/documents/teams/$(incoming().teamId)).data.adviserId
+                && (
+                  (incoming().actorRole == 'student' && (myTeam() == incoming().teamId || incoming().action == 'member_joined'))
+                  || (incoming().actorRole == 'adviser' && incoming().adviserId == request.auth.uid)
+                ))
+              || (incoming().actorRole == 'adviser'
+                && incoming().action == 'team_deleted'
+                && incoming().adviserId == request.auth.uid)
+            ))
+          ||
+          (incoming().teamId == null
+            && incoming().actorRole == 'adviser'
+            && incoming().adviserId == request.auth.uid)
+        );
+
+      allow update, delete: if false;
+    }
+
+    // ---------- gradeConfigs (adviser-only capstone grade integration) ----------
+    match /gradeConfigs/{configId} {
+      allow get: if isAdviser()
+        && isValidId(configId)
+        && (
+          (resource == null
+            && configId.matches('^[A-Z0-9-]+_(Midterm|Final)$')
+            && isAdviserOf(configId.split('_')[0]))
+          || (resource != null
+            && existing().adviserId == request.auth.uid
+            && isAdviserOf(existing().teamId))
+        );
+
+      allow list: if isAdviser() && existing().adviserId == request.auth.uid;
+
+      allow create: if isAdviser()
+        && isValidId(configId)
+        && isValidGradeConfig(incoming(), configId)
+        && incoming().adviserId == request.auth.uid
+        && isAdviserOf(incoming().teamId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdviser()
+        && isValidId(configId)
+        && existing().adviserId == request.auth.uid
+        && isAdviserOf(existing().teamId)
+        && isValidGradeConfig(incoming(), configId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['teamGrade', 'peerWeight', 'passingGrade', 'notes', 'updatedAt'])
+        && incoming().teamId == existing().teamId
+        && incoming().term == existing().term
+        && incoming().adviserId == existing().adviserId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdviser()
+        && isValidId(configId)
+        && existing().adviserId == request.auth.uid
+        && isAdviserOf(existing().teamId);
+    }
+
+    // ---------- deadlineReminders (Cloud Functions Admin SDK only) ----------
+    match /deadlineReminders/{reminderId} {
+      allow read, write: if false;
+    }
+  }
+}

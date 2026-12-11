@@ -1,0 +1,46 @@
+{
+  "name": "peerapireval-react",
+  "private": true,
+  "version": "1.0.0",
+  "description": "PeerApirEval – Private peer evaluation system for IT capstone teams (HTML5 + CSS3 + JavaScript + React 19 + Vite 8 + Firebase)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port=3000 --host=0.0.0.0",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "clean": "rm -rf dist",
+    "lint": "eslint firestore.rules",
+    "test": "vitest run src",
+    "lint:rules": "eslint firestore.rules",
+    "typecheck": "tsc --noEmit",
+    "test:rules": "npx -y firebase-tools@13.29.1 emulators:exec --only firestore --project peerapireval-rules-test \"vitest run --config vitest.rules.config.ts\""
+  },
+  "dependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "eslint": "^10.16.0",
+    "firebase": "^13.5.0",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
+    "lucide-react": "^0.546.0",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "react-is": "^19.3.1",
+    "react-router-dom": "^7.18.7",
+    "recharts": "^3.11.3",
+    "tailwindcss": "^4.3.3",
+    "vite": "^8.3.0",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "^1.14.7"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^6.0.3"
+  }
+}
